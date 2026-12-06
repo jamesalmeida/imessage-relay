@@ -63,6 +63,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         skip.target = self
         skip.state = controller.skipOneTimeCodes ? .on : .off
         menu.addItem(skip)
+
+        let outgoing = NSMenuItem(title: "Forward sent messages", action: #selector(toggleOutgoing), keyEquivalent: "")
+        outgoing.target = self
+        outgoing.state = controller.includeOutgoing ? .on : .off
+        menu.addItem(outgoing)
+        if controller.includeOutgoing {
+            let tapbacks = NSMenuItem(title: "Include my tapbacks", action: #selector(toggleTapbacks), keyEquivalent: "")
+            tapbacks.target = self
+            tapbacks.indentationLevel = 1
+            tapbacks.state = controller.outgoingTapbacks ? .on : .off
+            menu.addItem(tapbacks)
+        }
         menu.addItem(.separator())
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
@@ -84,6 +96,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleEnabled() { controller.setEnabled(!controller.enabled) }
     @objc private func toggleSkip() { controller.setSkipOneTimeCodes(!controller.skipOneTimeCodes) }
+    @objc private func toggleOutgoing() { controller.setIncludeOutgoing(!controller.includeOutgoing) }
+    @objc private func toggleTapbacks() { controller.setOutgoingTapbacks(!controller.outgoingTapbacks) }
     @objc private func pickDetail(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let level = DetailLevel(rawValue: raw) {
             controller.setDetailLevel(level)

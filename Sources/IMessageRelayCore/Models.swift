@@ -35,6 +35,10 @@ public struct StoredMessage: Equatable {
     public var otpFlagged: Bool
     public var chat: ChatSnapshot?
     public var attachmentNames: [String]
+    /// `thread_originator_guid`: the message an inline reply answers.
+    public var replyToGUID: String?
+    /// `associated_message_guid` as Messages stored it, part prefix included.
+    public var associatedMessageGUID: String?
 
     public init(
         rowID: Int64,
@@ -48,7 +52,9 @@ public struct StoredMessage: Equatable {
         associatedMessageType: Int = 0,
         otpFlagged: Bool = false,
         chat: ChatSnapshot? = nil,
-        attachmentNames: [String] = []
+        attachmentNames: [String] = [],
+        replyToGUID: String? = nil,
+        associatedMessageGUID: String? = nil
     ) {
         self.rowID = rowID
         self.guid = guid
@@ -62,6 +68,8 @@ public struct StoredMessage: Equatable {
         self.otpFlagged = otpFlagged
         self.chat = chat
         self.attachmentNames = attachmentNames
+        self.replyToGUID = replyToGUID
+        self.associatedMessageGUID = associatedMessageGUID
     }
 }
 
@@ -69,7 +77,17 @@ public protocol MessageSource: AnyObject {
     func maximumRowID() throws -> Int64
     func incomingRowID(fromEnd offset: Int) throws -> Int64?
     func oldestIncomingRowID() throws -> Int64?
-    func incomingMessages(after rowID: Int64, limit: Int) throws -> [StoredMessage]
+    /// Rows after `rowID` in ROWID order. Sent rows are read only when `includeOutgoing` is true.
+    func messages(after rowID: Int64, limit: Int, includeOutgoing: Bool) throws -> [StoredMessage]
+    /// The row just before the next incoming row after `rowID`, or the newest row when
+    /// no incoming row follows. Reads row ids only, so sent rows can be passed over unread.
+    func rowIDBeforeNextIncoming(after rowID: Int64) throws -> Int64
+}
+
+extension MessageSource {
+    public func incomingMessages(after rowID: Int64, limit: Int) throws -> [StoredMessage] {
+        try messages(after: rowID, limit: limit, includeOutgoing: false)
+    }
 }
 
 public protocol NameResolving: AnyObject {

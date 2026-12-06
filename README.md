@@ -2,7 +2,7 @@
 
 macOS menu-bar app that watches Messages and POSTs each new incoming text to a webhook you choose. An AI agent on the other end can triage texts. The relay cannot send messages: it opens `~/Library/Messages/chat.db` read-only and has no send path.
 
-It forwards iMessage, and SMS or RCS when those rows show up in the Mac’s Messages database (SMS arrives through Text Message Forwarding from an iPhone). Outgoing texts (`is_from_me != 0`) are ignored. Attachment file bytes are never read or uploaded.
+It forwards iMessage, and SMS or RCS when those rows show up in the Mac’s Messages database (SMS arrives through Text Message Forwarding from an iPhone). Messages you send (`is_from_me != 0`) are ignored unless you turn on **Forward sent messages**, which is off by default. Attachment file bytes are never read or uploaded.
 
 ## Requirements
 
@@ -59,7 +59,9 @@ The menu-bar icon is a filled bubble while status is Running, and a slashed bubb
 | Enabled | Pauses or resumes polling without quitting. |
 | Detail level | Ping, Sender, or Full. |
 | Skip one-time codes | On by default. |
-| Settings… | Webhook, poll interval, re-enable behavior, Dock, login. |
+| Forward sent messages | Off by default. Also POSTs each message you send, as `message.sent`. See [`message.sent`](#messagesent-sent-messages-off-by-default). |
+| Include my tapbacks | Shown while **Forward sent messages** is on. On by default. Turn it off to stop forwarding the tapbacks you send. |
+| Settings… | Webhook, poll interval, sent-message options, re-enable behavior, Dock, login. |
 | Open log | Opens the log file. |
 | Quit | Stops polling and exits. Does not turn **Enabled** off. |
 
@@ -123,7 +125,7 @@ Do not paste the URL or the header into a chat, a commit, or a log.
 
 ### Optional config file
 
-The menu-bar app does not read a config file on its own. **Import config.json…** loads a mode `600` (or stricter) JSON file into the form. You still click **Save** to put the URL and header in the Keychain. Import also applies `detail_level`, `skip_one_time_codes`, and `poll_seconds` from the file.
+The menu-bar app does not read a config file on its own. **Import config.json…** loads a mode `600` (or stricter) JSON file into the form. You still click **Save** to put the URL and header in the Keychain. Import also applies `detail_level`, `skip_one_time_codes`, `poll_seconds`, `include_outgoing`, `outgoing_tapbacks`, and `outgoing_chats` from the file. A key the file leaves out is set to its default.
 
 `config.example.json` is the shape. Copy it aside and `chmod 600` the copy. The default CLI path is `~/.config/imessage-relay/config.json`, or the path in `IMESSAGE_RELAY_CONFIG`.
 
@@ -133,11 +135,14 @@ The menu-bar app does not read a config file on its own. **Import config.json…
   "auth_header": "Bearer replace-me",
   "poll_seconds": 3,
   "skip_one_time_codes": true,
-  "detail_level": "ping"
+  "detail_level": "ping",
+  "include_outgoing": false,
+  "outgoing_tapbacks": true,
+  "outgoing_chats": "all"
 }
 ```
 
-`detail_level` is `ping`, `sender`, or `full`. `poll_seconds` must be greater than 0 and at most 86400. Omitted optionals use the defaults (ping, skip codes, 3 seconds).
+`detail_level` is `ping`, `sender`, or `full`. `poll_seconds` must be greater than 0 and at most 86400. `include_outgoing` turns on [sent messages](#messagesent-sent-messages-off-by-default); `outgoing_tapbacks` and `outgoing_chats` (`all` or `direct`) only matter when it is `true`. Omitted optionals use the defaults (ping, skip codes, 3 seconds, sent messages off).
 
 ## Payload reference
 
@@ -183,6 +188,65 @@ Adds message text, attachment **file names** (the last path component of `transf
 
 `text` is the `text` column, or the decoded attributed body when `text` is empty. When both are empty, `text` is omitted.
 
+### `message.sent` (sent messages, off by default)
+
+Turn on **Forward sent messages** in the menu or in Settings (`include_outgoing` in a config file) to also POST each message this account sends. The receiver can then tell that a conversation was already answered without reading the chat.
+
+A sent message has its own event name and a `direction`. The message GUID and the chat GUID are included at every detail level, ping included, because they are what ties the event to a conversation. Text follows the detail level the same way it does for an incoming message: none at ping or sender, the body at full.
+
+At `ping`:
+
+```json
+{"associated_message_type":0,"chat":{"guid":"iMessage;-;+15555550123"},"date":"2026-11-12T15:06:10-08:00","detail_level":"ping","direction":"outgoing","event":"message.sent","guid":"example-sent-guid","reply_to_guid":"example-message-guid"}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `event` | Always `message.sent`. |
+| `direction` | Always `outgoing`. |
+| `guid` | GUID of the sent message. |
+| `chat.guid` | GUID of the chat it was sent in. For a 1:1 chat this contains the other person’s phone number or email. `chat` is omitted at ping when the row is not linked to a chat. |
+| `reply_to_guid` | GUID of the message this one answers as an inline reply (`thread_originator_guid`). Omitted for an ordinary message, which is most of them. Match on `chat.guid` to know which conversation was answered. |
+| `associated_message_type` | `0` for a normal message. Non-zero for a tapback or another associated item, copied from Messages. 2000–2007 add a tapback and 3000–3007 remove one. |
+| `associated_message_guid` | For a tapback, the GUID of the message it is on, with the `p:0/` or `bp:` prefix Messages stores removed. Omitted otherwise. |
+| `date` | When the message was sent. |
+
+A tapback at `ping`:
+
+```json
+{"associated_message_guid":"example-message-guid","associated_message_type":2001,"chat":{"guid":"iMessage;-;+15555550123"},"date":"2026-11-12T15:06:10-08:00","detail_level":"ping","direction":"outgoing","event":"message.sent","guid":"example-tapback-guid"}
+```
+
+At `sender`, the payload adds `service`, the chat display name, `is_group`, and an attachment count. There is no `sender` key, because the sender is the account owner:
+
+```json
+{"associated_message_type":0,"attachment_count":0,"chat":{"guid":"example-chat-guid","is_group":true,"name":"Example Chat"},"date":"2026-11-12T15:06:10-08:00","detail_level":"sender","direction":"outgoing","event":"message.sent","guid":"example-sent-guid","service":"iMessage"}
+```
+
+At `full`, it adds `text`, attachment file names, `rowid`, the chat identifier, and the participants:
+
+```json
+{"associated_message_type":0,"attachments":[],"chat":{"guid":"iMessage;-;+15555550123","identifier":"+15555550123","is_group":false,"participants":[{"handle":"+15555550123","name":"Example Sender"}]},"date":"2026-11-12T15:06:10-08:00","detail_level":"full","direction":"outgoing","event":"message.sent","guid":"example-sent-guid","rowid":12005,"service":"iMessage","text":"On my way."}
+```
+
+Incoming payloads are unchanged whether this option is on or off.
+
+Two more settings appear in Settings while the option is on. **Include my tapbacks** is also in the menu:
+
+| Setting | Config key | Default | Effect |
+| --- | --- | --- | --- |
+| Include my tapbacks | `outgoing_tapbacks` | on | When off, a sent row with a non-zero `associated_message_type` is not POSTed. Log: `skipped outgoing rowid=N reason=tapback`. |
+| Sent messages in | `outgoing_chats` | All chats (`all`) | **1:1 chats only** (`direct`) does not POST a sent row that belongs to a group chat. Log: `skipped outgoing rowid=N reason=group`. Incoming group messages are still forwarded. |
+
+How sent messages behave:
+
+- **Other devices.** A message sent from an iPhone, an iPad, or another Mac is forwarded when Messages on this Mac syncs it into `chat.db`. It arrives there as a new row, the same as one sent from this Mac. `date` is the send time, not the sync time. SMS and RCS sent from an iPhone reach this Mac only with Text Message Forwarding or Messages in iCloud turned on.
+- **One row, one POST.** The relay reads only rows above the high-water mark. An edit, a delivery update, or a read receipt changes a row that is already below the mark, so none of them causes a second POST. Changing a tapback is different: Messages writes new rows for it, and each one is forwarded.
+- **Order and retries.** Sent and incoming rows are forwarded together in `ROWID` order. A failed POST of a sent row holds the mark and is retried like any other row.
+- **Turning it on does not replay.** Only messages sent after the option is turned on are forwarded. See [Starting point and duplicates](#starting-point-and-duplicates).
+- **Sent means written.** A message sent from this Mac is forwarded when Messages writes its row, which is when you send it. If delivery fails afterward, the event has already gone out.
+- **One-time codes.** With **Skip one-time codes** on, a sent message that looks like a one-time code is skipped too.
+
 ### Test event
 
 ```json
@@ -207,11 +271,13 @@ The high-water mark is `last_rowid` in:
 
 The file mode is `600`. The directory mode is `700`.
 
-On the first batch with no state file, the relay sets `last_rowid` to `MAX(ROWID)` across the whole `message` table and does not POST existing history. The log line is `initialized high-water to N; history will not be forwarded`. The menu can already say Running. Only later rows are candidates, and only incoming ones (`is_from_me = 0` and `ROWID` greater than the mark).
+On the first batch with no state file, the relay sets `last_rowid` to `MAX(ROWID)` across the whole `message` table and does not POST existing history. The log line is `initialized high-water to N; history will not be forwarded`. The menu can already say Running. Only later rows are candidates. With **Forward sent messages** off, the query reads incoming rows only (`is_from_me = 0` and `ROWID` greater than the mark). With it on, the query reads every row above the mark.
+
+With the option off, a message you send is never read. Once the incoming rows are drained, the relay moves the mark over any sent rows using their row ids alone, stopping just before the next incoming row. That is why turning the option on later starts from the present and does not POST replies you sent earlier. The exceptions are sent rows the relay had not reached yet when you turned it on: rows waiting behind a failing POST, and rows sent while the relay was paused if you resume with Catch up.
 
 That first batch happens when a webhook URL is saved, **Enabled** is on, and the database is readable. Launching the app before it is configured does not create the mark.
 
-A posted row and a skipped one-time code both advance `last_rowid` before the next row. After a restart the relay loads the file and continues after that id, so a delivered row is not sent again.
+A posted row, a skipped one-time code, and a skipped sent row all advance `last_rowid` before the next row. After a restart the relay loads the file and continues after that id, so a delivered row is not sent again.
 
 A failed POST does not advance the mark past that row. The same payload is retried. If the POST succeeded but the state file could not be saved, the next batch saves that id before posting anything else (`saved high-water rowid=N after earlier delivery`), so the message is not posted twice.
 
@@ -232,6 +298,8 @@ Quit leaves the saved mark and the **Enabled** flag untouched. The next launch r
 
 If Skip missed cannot read the database, the mark is left unchanged and the log says so.
 
+With **Forward sent messages** on, both choices treat messages you sent while paused the same way as incoming ones.
+
 ### Retries
 
 A non-2xx status, a network error, or a timeout keeps the mark at the last successful row. The log line is:
@@ -246,13 +314,13 @@ The next wait is 1, 2, 4, 8, 16, 32, 64, 128, 256 seconds, then 300 seconds for 
 
 A state-file failure is logged as `state save failed rowid=N attempt=A error=state` and uses the same delays.
 
-Polling after a clean batch waits **Poll seconds** (default 3, stepper 1–3600). Each batch reads up to 50 incoming rows.
+Polling after a clean batch waits **Poll seconds** (default 3, stepper 1–3600). Each batch reads up to 50 rows.
 
 ### One-time codes
 
 **Skip one-time codes** is on by default and applies at every detail level, including ping. The text is read on the Mac to make the decision. A skipped row is not POSTed. The mark still advances. The only log line is `skipped otp rowid=N`.
 
-Turn the menu item off to forward those rows. With the filter off, a database OTP flag does not skip the row either.
+Turn the menu item off to forward those rows. With the filter off, a database OTP flag does not skip the row either. The filter covers sent messages too when **Forward sent messages** is on.
 
 Detection is either of:
 
@@ -269,7 +337,17 @@ What leaves the Mac, besides the HTTP headers above:
 | Sender | Ping fields, plus `service`, sender `handle` and contact `name`, chat `name`, `is_group`, `attachment_count` |
 | Full | Sender fields, plus `text`, attachment file names, chat `guid` and `identifier`, participants, message `guid`, `rowid`, `associated_message_type` |
 
-Ping is the default so a text body stays on the Mac. The webhook only learns that a message arrived and when. An agent that needs the body reads Messages on that Mac, with its own Full Disk Access. Sender and Full put more of the conversation on the wire. You are sending that data to whatever URL you saved. Protect that endpoint.
+With **Forward sent messages** on, each message you send is also POSTed:
+
+| Detail level | Sent for a message you send |
+| --- | --- |
+| Ping | `event`, `direction`, `detail_level`, `date`, message `guid`, chat `guid`, `reply_to_guid`, `associated_message_type`, `associated_message_guid` |
+| Sender | Ping fields, plus `service`, chat `name`, `is_group`, `attachment_count` |
+| Full | Sender fields without `attachment_count`, plus `text`, attachment file names, chat `identifier`, participants, `rowid` |
+
+That is more than an incoming ping carries. A 1:1 chat GUID contains the other person’s phone number or email, so with this option on, who you write to and when leaves the Mac even at Ping. The message text still does not, except at Full.
+
+Ping is the default so a text body stays on the Mac. For an incoming message the webhook only learns that a message arrived and when. An agent that needs the body reads Messages on that Mac, with its own Full Disk Access. Sender and Full put more of the conversation on the wire. You are sending that data to whatever URL you saved. Protect that endpoint.
 
 The database is opened with `file:…?mode=ro`, `SQLITE_OPEN_READONLY`, and `PRAGMA query_only = ON`. The relay never writes `chat.db` and never sends a text.
 
@@ -279,6 +357,12 @@ Logs never contain message text. A delivery line looks like:
 
 ```text
 rowid=12004 service=iMessage is_group=false sender=***0123 status=200
+```
+
+A sent message logs no handle at all:
+
+```text
+rowid=12005 service=iMessage is_group=false direction=outgoing status=200
 ```
 
 Handles are masked to the last four digits when the handle has at least four digits, otherwise to the last four characters, otherwise `***`. Any log message containing `bearer ` (any case) is dropped and not written. The webhook URL and the auth header are not logged. Test-webhook results stay in the Settings window.
@@ -314,7 +398,9 @@ Lock file, same folder: `relay.lock`.
 | Status: Not configured, log has `webhook failed … status=401` or `status=403` | The receiver rejected the Authorization value. Paste the current header and Save. |
 | `webhook failed … status=404` or any other non-2xx | The URL is wrong or the endpoint is down. The mark does not move. Fix the URL and Save. The same row is retried. |
 | `error=network` or `error=timeout` | The host was unreachable or slower than the 15 second request timeout. The relay keeps retrying. |
-| `initialized high-water to N` and no `rowid=` line | Expected on first configuration. History stays on the Mac. Send a new text from a different sender. Messages this account sent, from this Mac or another device, stay local. |
+| `initialized high-water to N` and no `rowid=` line | Expected on first configuration. History stays on the Mac. Send a new text from a different sender. Messages this account sent, from this Mac or another device, stay local unless **Forward sent messages** is on. |
+| `skipped outgoing rowid=N reason=tapback` or `reason=group` | **Forward sent messages** is on and one of its two filters dropped a message you sent. Change **Include my tapbacks** or **Sent messages in** to forward those. |
+| A reply you sent from your phone was not forwarded | Check that **Forward sent messages** is on (`include_outgoing=true` in the log), then that the reply shows up in Messages on this Mac. The relay can only forward what Messages has synced. |
 | `skipped otp rowid=N` | The one-time-code filter dropped it. Turn **Skip one-time codes** off to forward those. |
 | Status: Error: already running | Quit the other menu-bar app or CLI process, then open this copy again. |
 | `state file is corrupt` | Do not expect the app to recreate a fresh mark over the bad file. See [Starting point and duplicates](#starting-point-and-duplicates). |
@@ -340,7 +426,7 @@ The same binary can drain once without the menu bar. It reads a mode `600` confi
 ./build/iMessage\ Relay.app/Contents/MacOS/imessage-relay --dry-run --once --config /path/to/config.json
 ```
 
-`--dry-run` prints payloads and does not POST or update state. Message text is replaced with `[redacted]` unless you also pass `--show-text`. `--show-text` still does not write text to the log. `--backfill N` is CLI-only: it starts far enough back to include the last N incoming rows, once per process, and only moves the mark backward when that start is behind the saved mark. The Settings window has no backfill control. `--once` exits after the pending rows.
+`--dry-run` prints payloads and does not POST or update state. Message text is replaced with `[redacted]` unless you also pass `--show-text`. `--show-text` still does not write text to the log. `--backfill N` is CLI-only: it starts far enough back to include the last N incoming rows, once per process, and only moves the mark backward when that start is behind the saved mark. With `include_outgoing` on, messages sent after that starting point are forwarded too. The Settings window has no backfill control. `--once` exits after the pending rows.
 
 There is no send flag.
 
@@ -355,11 +441,14 @@ There is no send flag.
 | Show in Dock | `showInDock` | on |
 | Launch at login | `launchAtLogin` | on |
 | When re-enabled | `reenableBehavior` | `skipMissed` (`catchUp` is the other value) |
+| Forward sent messages | `includeOutgoing` | off |
+| Include my tapbacks | `outgoingTapbacks` | on (read only when sent messages are forwarded) |
+| Sent messages in | `outgoingChats` | `all` (`direct` is the other value) |
 | Last forwarded | `lastForwardedAt` | unset until a POST succeeds |
 
 ## Development
 
-Core behavior (dates, attributed-body fallback, phone normalization, config permissions, auth-header parsing, OTP detection, payloads, high-water behavior) is covered by:
+Core behavior (dates, attributed-body fallback, phone normalization, config permissions, auth-header parsing, OTP detection, payloads, sent-message forwarding, high-water behavior) is covered by:
 
 ```bash
 swift test

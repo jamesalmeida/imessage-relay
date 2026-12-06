@@ -13,8 +13,9 @@ let cliUsage = """
 imessage-relay
 
 Debug entry point for the iMessage Relay app. Reads chat.db read-only and
-prints or POSTs pending incoming messages. It never sends texts and never
-writes to chat.db. The menu-bar app stores the webhook in the Keychain;
+prints or POSTs pending incoming messages, plus messages this account sent
+when include_outgoing is true. It never sends texts and never writes to
+chat.db. The menu-bar app stores the webhook in the Keychain;
 this CLI reads an optional config file.
 
 Usage:
@@ -31,12 +32,16 @@ Usage:
   --backfill N          Also forward the last N incoming messages. Applied once
                         per process. With no state file, this replaces the
                         default of starting at the current maximum ROWID.
+                        With include_outgoing, sent messages after that
+                        starting point are forwarded too.
   --dry-run             Print payloads and do not POST or update state.
                         Message text is replaced with [redacted].
   --once                Drain what is pending now, then exit.
   --show-text           With --dry-run, print message text. Never written to the log.
 
 detail_level defaults to ping. skip_one_time_codes defaults to true.
+include_outgoing defaults to false. With it on, outgoing_tapbacks (default
+true) and outgoing_chats (all or direct, default all) narrow what is forwarded.
 A failed POST is retried and the high-water mark does not move past it.
 """
 
@@ -300,7 +305,7 @@ func runCLI(_ arguments: [String]) -> Int32 {
     let walPath = chatPath + "-wal"
     #endif
 
-    logLine("starting detail_level=\(config.detailLevel.rawValue) skip_one_time_codes=\(config.skipOneTimeCodes) poll_seconds=\(config.pollSeconds)")
+    logLine("starting detail_level=\(config.detailLevel.rawValue) skip_one_time_codes=\(config.skipOneTimeCodes) poll_seconds=\(config.pollSeconds) include_outgoing=\(config.includeOutgoing)")
     var attempt = 1
     while !flag.isSet {
         #if os(macOS)

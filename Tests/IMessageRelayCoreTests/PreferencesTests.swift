@@ -11,6 +11,9 @@ final class PreferencesTests: XCTestCase {
         XCTAssertTrue(defaults.showInDock)
         XCTAssertTrue(defaults.launchAtLogin)
         XCTAssertEqual(defaults.reenableBehavior, .skipMissed)
+        XCTAssertFalse(defaults.includeOutgoing)
+        XCTAssertTrue(defaults.outgoingTapbacks)
+        XCTAssertEqual(defaults.outgoingChats, .all)
     }
 
     func testUserDefaultsRoundTrip() {
@@ -29,6 +32,9 @@ final class PreferencesTests: XCTestCase {
         edited.showInDock = true
         edited.launchAtLogin = false
         edited.reenableBehavior = .catchUp
+        edited.includeOutgoing = true
+        edited.outgoingTapbacks = false
+        edited.outgoingChats = .direct
         edited.write(to: defaults)
         XCTAssertEqual(RelayPreferences.load(from: defaults), edited)
         defaults.removePersistentDomain(forName: suite)

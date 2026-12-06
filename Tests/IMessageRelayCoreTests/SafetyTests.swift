@@ -22,6 +22,37 @@ final class SafetyTests: XCTestCase {
         XCTAssertFalse(upper.contains("DELETE"))
     }
 
+    func testOutgoingFetchOnlyDropsTheDirectionFilter() {
+        let columns: Set<String> = [
+            "text", "attributedBody", "service", "associated_message_type",
+            "associated_message_guid", "thread_originator_guid", "is_otp",
+        ]
+        let incoming = MessageSQL.fetchMessages(columns: columns, includeOutgoing: false)
+        XCTAssertEqual(incoming, MessageSQL.fetchIncoming(columns: columns))
+        XCTAssertTrue(incoming.contains("WHERE m.is_from_me = 0 AND m.ROWID > ?"))
+
+        let both = MessageSQL.fetchMessages(columns: columns, includeOutgoing: true)
+        XCTAssertEqual(both, incoming.replacingOccurrences(of: "m.is_from_me = 0 AND ", with: ""))
+        XCTAssertTrue(both.contains("WHERE m.ROWID > ?"))
+        XCTAssertTrue(both.contains("m.thread_originator_guid AS reply_to_guid"))
+        XCTAssertTrue(both.contains("m.associated_message_guid AS associated_message_guid"))
+
+        // An older database without the two columns still gets a valid statement.
+        let bare = MessageSQL.fetchMessages(columns: ["text"], includeOutgoing: true)
+        XCTAssertTrue(bare.contains("NULL AS reply_to_guid"))
+        XCTAssertTrue(bare.contains("NULL AS associated_message_guid"))
+
+        for sql in [both, MessageSQL.rowIDBeforeNextIncoming] {
+            let upper = sql.uppercased()
+            XCTAssertFalse(upper.contains("INSERT"))
+            XCTAssertFalse(upper.contains("UPDATE"))
+            XCTAssertFalse(upper.contains("DELETE"))
+        }
+        // Passing over sent rows reads row ids only, never a body.
+        XCTAssertFalse(MessageSQL.rowIDBeforeNextIncoming.lowercased().contains("text"))
+        XCTAssertFalse(MessageSQL.rowIDBeforeNextIncoming.contains("attributedBody"))
+    }
+
     func testProductionSourcesDoNotWriteDatabases() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

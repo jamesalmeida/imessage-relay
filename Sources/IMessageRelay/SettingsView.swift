@@ -44,6 +44,26 @@ struct SettingsView: View {
                     get: { controller.skipOneTimeCodes },
                     set: { controller.setSkipOneTimeCodes($0) }
                 ))
+                Toggle("Forward sent messages", isOn: Binding(
+                    get: { controller.includeOutgoing },
+                    set: { controller.setIncludeOutgoing($0) }
+                ))
+                if controller.includeOutgoing {
+                    Toggle("Include my tapbacks", isOn: Binding(
+                        get: { controller.outgoingTapbacks },
+                        set: { controller.setOutgoingTapbacks($0) }
+                    ))
+                    Picker("Sent messages in", selection: Binding(
+                        get: { controller.outgoingChats },
+                        set: { controller.setOutgoingChats($0) }
+                    )) {
+                        Text("All chats").tag(OutgoingChatScope.all)
+                        Text("1:1 chats only").tag(OutgoingChatScope.direct)
+                    }
+                }
+                Text("Off by default. When on, each message you send, from this Mac or another device on the same account, is also POSTed as message.sent. That event carries the chat GUID and the message GUID at every detail level, and a 1:1 chat GUID contains the other person’s phone number or email. Text is included only at Full.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Stepper(value: Binding(
                     get: { controller.pollSeconds },
                     set: { controller.setPollSeconds($0) }
@@ -176,6 +196,9 @@ struct SettingsView: View {
                 controller.setDetailLevel(config.detailLevel)
                 controller.setSkipOneTimeCodes(config.skipOneTimeCodes)
                 controller.setPollSeconds(config.pollSeconds)
+                controller.setIncludeOutgoing(config.includeOutgoing)
+                controller.setOutgoingTapbacks(config.outgoingTapbacks)
+                controller.setOutgoingChats(config.outgoingChats)
                 notice = "Imported into the form. Save to store the webhook in the Keychain."
             } catch {
                 notice = String(describing: error)

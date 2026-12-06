@@ -25,6 +25,9 @@ public struct RelayPreferences: Equatable {
     public var showInDock: Bool
     public var launchAtLogin: Bool
     public var reenableBehavior: ReenableBehavior
+    public var includeOutgoing: Bool
+    public var outgoingTapbacks: Bool
+    public var outgoingChats: OutgoingChatScope
 
     public static let defaults = RelayPreferences(
         enabled: true,
@@ -33,7 +36,10 @@ public struct RelayPreferences: Equatable {
         pollSeconds: 3,
         showInDock: true,
         launchAtLogin: true,
-        reenableBehavior: .skipMissed
+        reenableBehavior: .skipMissed,
+        includeOutgoing: false,
+        outgoingTapbacks: true,
+        outgoingChats: .all
     )
 
     public enum Key {
@@ -44,6 +50,9 @@ public struct RelayPreferences: Equatable {
         public static let showInDock = "showInDock"
         public static let launchAtLogin = "launchAtLogin"
         public static let reenableBehavior = "reenableBehavior"
+        public static let includeOutgoing = "includeOutgoing"
+        public static let outgoingTapbacks = "outgoingTapbacks"
+        public static let outgoingChats = "outgoingChats"
         public static let lastForwardedAt = "lastForwardedAt"
     }
 
@@ -54,7 +63,10 @@ public struct RelayPreferences: Equatable {
         pollSeconds: Double,
         showInDock: Bool,
         launchAtLogin: Bool,
-        reenableBehavior: ReenableBehavior
+        reenableBehavior: ReenableBehavior,
+        includeOutgoing: Bool,
+        outgoingTapbacks: Bool,
+        outgoingChats: OutgoingChatScope
     ) {
         self.enabled = enabled
         self.detailLevel = detailLevel
@@ -63,6 +75,9 @@ public struct RelayPreferences: Equatable {
         self.showInDock = showInDock
         self.launchAtLogin = launchAtLogin
         self.reenableBehavior = reenableBehavior
+        self.includeOutgoing = includeOutgoing
+        self.outgoingTapbacks = outgoingTapbacks
+        self.outgoingChats = outgoingChats
     }
 
     public static var registration: [String: Any] {
@@ -74,6 +89,9 @@ public struct RelayPreferences: Equatable {
             Key.showInDock: defaults.showInDock,
             Key.launchAtLogin: defaults.launchAtLogin,
             Key.reenableBehavior: defaults.reenableBehavior.rawValue,
+            Key.includeOutgoing: defaults.includeOutgoing,
+            Key.outgoingTapbacks: defaults.outgoingTapbacks,
+            Key.outgoingChats: defaults.outgoingChats.rawValue,
         ]
     }
 
@@ -81,6 +99,7 @@ public struct RelayPreferences: Equatable {
         let base = RelayPreferences.defaults
         let detailRaw = defaults.string(forKey: Key.detailLevel) ?? base.detailLevel.rawValue
         let behaviorRaw = defaults.string(forKey: Key.reenableBehavior) ?? base.reenableBehavior.rawValue
+        let scopeRaw = defaults.string(forKey: Key.outgoingChats) ?? base.outgoingChats.rawValue
         let poll = double(defaults, Key.pollSeconds) ?? base.pollSeconds
         return RelayPreferences(
             enabled: bool(defaults, Key.enabled, fallback: base.enabled),
@@ -89,7 +108,10 @@ public struct RelayPreferences: Equatable {
             pollSeconds: poll > 0 && poll <= 86_400 ? poll : base.pollSeconds,
             showInDock: bool(defaults, Key.showInDock, fallback: base.showInDock),
             launchAtLogin: bool(defaults, Key.launchAtLogin, fallback: base.launchAtLogin),
-            reenableBehavior: ReenableBehavior(rawValue: behaviorRaw) ?? base.reenableBehavior
+            reenableBehavior: ReenableBehavior(rawValue: behaviorRaw) ?? base.reenableBehavior,
+            includeOutgoing: bool(defaults, Key.includeOutgoing, fallback: base.includeOutgoing),
+            outgoingTapbacks: bool(defaults, Key.outgoingTapbacks, fallback: base.outgoingTapbacks),
+            outgoingChats: OutgoingChatScope(rawValue: scopeRaw) ?? base.outgoingChats
         )
     }
 
@@ -115,5 +137,8 @@ public struct RelayPreferences: Equatable {
         defaults.set(showInDock, forKey: Key.showInDock)
         defaults.set(launchAtLogin, forKey: Key.launchAtLogin)
         defaults.set(reenableBehavior.rawValue, forKey: Key.reenableBehavior)
+        defaults.set(includeOutgoing, forKey: Key.includeOutgoing)
+        defaults.set(outgoingTapbacks, forKey: Key.outgoingTapbacks)
+        defaults.set(outgoingChats.rawValue, forKey: Key.outgoingChats)
     }
 }

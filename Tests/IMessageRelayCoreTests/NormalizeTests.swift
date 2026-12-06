@@ -60,4 +60,15 @@ final class NormalizeTests: XCTestCase {
         XCTAssertFalse(chatIsGroup(style: 45, participantCount: 1))
         XCTAssertTrue(chatIsGroup(style: 45, participantCount: 2))
     }
+
+    func testAssociatedTargetGUIDDropsThePartPrefix() {
+        XCTAssertEqual(associatedTargetGUID("p:0/ABCD-1234"), "ABCD-1234")
+        XCTAssertEqual(associatedTargetGUID("p:12/ABCD-1234"), "ABCD-1234")
+        XCTAssertEqual(associatedTargetGUID("bp:ABCD-1234"), "ABCD-1234")
+        XCTAssertEqual(associatedTargetGUID("ABCD-1234"), "ABCD-1234")
+        XCTAssertNil(associatedTargetGUID(nil))
+        XCTAssertNil(associatedTargetGUID("  "))
+        XCTAssertNil(associatedTargetGUID("p:0/"))
+        XCTAssertNil(associatedTargetGUID("bp:"))
+    }
 }

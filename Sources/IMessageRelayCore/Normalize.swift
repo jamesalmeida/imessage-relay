@@ -102,6 +102,19 @@ public func chatIsGroup(style: Int, participantCount: Int) -> Bool {
     style == 43 || participantCount > 1
 }
 
+/// Messages stores the target of a tapback as `p:0/<guid>` (a message part) or
+/// `bp:<guid>` (a balloon). Return the bare GUID so it matches a message `guid`.
+public func associatedTargetGUID(_ raw: String?) -> String? {
+    guard let value = nilIfBlank(raw) else { return nil }
+    if value.hasPrefix("bp:") {
+        return nilIfBlank(String(value.dropFirst(3)))
+    }
+    if value.hasPrefix("p:"), let slash = value.firstIndex(of: "/") {
+        return nilIfBlank(String(value[value.index(after: slash)...]))
+    }
+    return value
+}
+
 public func nilIfBlank(_ value: String?) -> String? {
     guard let value else { return nil }
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
