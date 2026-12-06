@@ -38,6 +38,9 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(config.skipOneTimeCodes)
         XCTAssertEqual(config.pollSeconds, 3)
         XCTAssertEqual(config.authorizationHeader, "Bearer replace-me")
+        XCTAssertFalse(config.includeOutgoing)
+        XCTAssertTrue(config.outgoingTapbacks)
+        XCTAssertEqual(config.outgoingChats, .all)
 
         let stricter = try writeConfig(body, mode: 0o400)
         XCTAssertEqual(try loadConfig(from: stricter.path).detailLevel, .ping)
@@ -81,6 +84,30 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.authorizationHeader, "Bearer xyz")
     }
 
+    func testOutgoingKeys() throws {
+        let url = try writeConfig(
+            """
+            {"webhook_url":"https://example.com/hook","include_outgoing":true,"outgoing_tapbacks":false,"outgoing_chats":" Direct "}
+            """,
+            mode: 0o600
+        )
+        let config = try loadConfig(from: url.path)
+        XCTAssertTrue(config.includeOutgoing)
+        XCTAssertFalse(config.outgoingTapbacks)
+        XCTAssertEqual(config.outgoingChats, .direct)
+
+        let bad = try writeConfig(
+            #"{"webhook_url":"https://example.com/hook?token=super-secret-query","outgoing_chats":"groups"}"#,
+            mode: 0o600
+        )
+        XCTAssertThrowsError(try loadConfig(from: bad.path)) { error in
+            let text = String(describing: error)
+            XCTAssertTrue(text.contains("outgoing_chats"))
+            XCTAssertFalse(text.contains("super-secret-query"))
+            XCTAssertFalse(text.contains("groups"))
+        }
+    }
+
     func testExampleFileDefaults() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -95,6 +122,9 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(config.skipOneTimeCodes)
         XCTAssertEqual(config.pollSeconds, 3)
         XCTAssertEqual(config.webhookURL.host, "example.com")
+        XCTAssertFalse(config.includeOutgoing)
+        XCTAssertTrue(config.outgoingTapbacks)
+        XCTAssertEqual(config.outgoingChats, .all)
     }
 
     func testMissingFileAndBadPoll() throws {

@@ -68,6 +68,85 @@ final class SQLiteStoreTests: XCTestCase {
         XCTAssertFalse(joined.contains("123456"))
     }
 
+    func testFixtureWithoutReplyColumnsStillReadsSentRows() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-\(UUID().uuidString).db").path
+        try createFixture(at: path)
+        let store = try SQLiteMessageStore(path: path)
+        let rows = try store.messages(after: 0, limit: 20, includeOutgoing: true)
+        XCTAssertEqual(rows.map(\.rowID), [1, 2, 3, 4, 5, 6])
+        XCTAssertTrue(rows[0].isFromMe)
+        XCTAssertNil(rows[0].replyToGUID)
+        XCTAssertNil(rows[0].associatedMessageGUID)
+        XCTAssertEqual(try store.rowIDBeforeNextIncoming(after: 0), 1)
+        XCTAssertEqual(try store.rowIDBeforeNextIncoming(after: 2), 2)
+        XCTAssertEqual(try store.rowIDBeforeNextIncoming(after: 6), 6)
+        XCTAssertEqual(try store.rowIDBeforeNextIncoming(after: 99), 6)
+    }
+
+    func testSentRowsFromTheDatabaseAreForwardedOnceAndSurviveInPlaceChanges() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-\(UUID().uuidString).db").path
+        try createFixture(at: path)
+        try withWritableFixture(path) { db in
+            try exec(db, """
+            ALTER TABLE message ADD COLUMN thread_originator_guid TEXT;
+            ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+            ALTER TABLE message ADD COLUMN date_delivered INTEGER;
+            ALTER TABLE message ADD COLUMN date_read INTEGER;
+            ALTER TABLE message ADD COLUMN date_edited INTEGER;
+            ALTER TABLE message ADD COLUMN is_sent INTEGER;
+            INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, associated_message_type, thread_originator_guid, is_sent)
+              VALUES (7, 'out7', 'SENT_TOKEN on my way', 1, 599529600, 'iMessage', 1, 0, 'in2', 0);
+            INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, associated_message_type, associated_message_guid)
+              VALUES (8, 'out8', 'Liked “hello”', 1, 0, 'iMessage', 0, 2001, 'p:0/in3');
+            INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 7);
+            INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 8);
+            """)
+        }
+        let store = try SQLiteMessageStore(path: path)
+        XCTAssertEqual(try store.incomingMessages(after: 0, limit: 20).map(\.rowID), [2, 3, 4, 5, 6])
+        XCTAssertEqual(try store.rowIDBeforeNextIncoming(after: 6), 8)
+
+        let poster = RecordingPoster()
+        let state = MemoryState(value: 6)
+        let engine = RelayEngine(
+            source: store,
+            contacts: EmptyNames(),
+            state: state,
+            poster: poster,
+            config: RelayConfig(
+                webhookURL: URL(string: "https://example.com/hook")!,
+                authorizationHeader: nil,
+                pollSeconds: 3,
+                skipOneTimeCodes: true,
+                detailLevel: .ping,
+                includeOutgoing: true
+            ),
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        XCTAssertEqual(try engine.runBatch().postedRowIDs, [7, 8])
+        XCTAssertEqual(
+            poster.bodies.compactMap { String(data: $0, encoding: .utf8) },
+            [
+                #"{"associated_message_type":0,"chat":{"guid":"dm"},"date":"2020-01-01T00:00:00+00:00","detail_level":"ping","direction":"outgoing","event":"message.sent","guid":"out7","reply_to_guid":"in2"}"#,
+                #"{"associated_message_guid":"in3","associated_message_type":2001,"chat":{"guid":"group"},"date":"2001-01-01T00:00:00+00:00","detail_level":"ping","direction":"outgoing","event":"message.sent","guid":"out8"}"#,
+            ]
+        )
+
+        // Delivery, read receipt, and an edit all rewrite row 7 in place. None is a new row.
+        try withWritableFixture(path) { db in
+            try exec(db, """
+            UPDATE message SET is_sent = 1, date_delivered = 599529601 WHERE ROWID = 7;
+            UPDATE message SET date_read = 599529602 WHERE ROWID = 7;
+            UPDATE message SET date_edited = 599529603, text = 'SENT_TOKEN edited' WHERE ROWID = 7;
+            """)
+        }
+        XCTAssertTrue(try engine.runBatch().postedRowIDs.isEmpty)
+        XCTAssertEqual(poster.bodies.count, 2)
+        XCTAssertEqual(state.value, 8)
+    }
+
     func testAddressBookLookup() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources/ABC"), withIntermediateDirectories: true)
@@ -151,6 +230,16 @@ final class SQLiteStoreTests: XCTestCase {
             sqlite3_bind_blob(statement, 1, raw.baseAddress, Int32(blob.count), transient)
         }
         XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
+    }
+
+    private func withWritableFixture(_ path: String, _ body: (OpaquePointer) throws -> Void) throws {
+        var db: OpaquePointer?
+        guard sqlite3_open(path, &db) == SQLITE_OK, let db else {
+            XCTFail("open")
+            return
+        }
+        defer { sqlite3_close(db) }
+        try body(db)
     }
 
     private func createAddressBook(at path: String) throws {

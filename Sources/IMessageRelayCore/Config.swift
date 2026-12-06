@@ -6,25 +6,43 @@ public enum DetailLevel: String, Equatable {
     case full
 }
 
+/// Which chats a sent message must belong to before it is forwarded.
+public enum OutgoingChatScope: String, Equatable {
+    case all
+    case direct
+}
+
 public struct RelayConfig: Equatable {
     public var webhookURL: URL
     public var authorizationHeader: String?
     public var pollSeconds: Double
     public var skipOneTimeCodes: Bool
     public var detailLevel: DetailLevel
+    /// Off by default. When on, rows with `is_from_me != 0` are forwarded as `message.sent`.
+    public var includeOutgoing: Bool
+    /// Only read when `includeOutgoing` is on.
+    public var outgoingTapbacks: Bool
+    /// Only read when `includeOutgoing` is on.
+    public var outgoingChats: OutgoingChatScope
 
     public init(
         webhookURL: URL,
         authorizationHeader: String?,
         pollSeconds: Double,
         skipOneTimeCodes: Bool,
-        detailLevel: DetailLevel
+        detailLevel: DetailLevel,
+        includeOutgoing: Bool = false,
+        outgoingTapbacks: Bool = true,
+        outgoingChats: OutgoingChatScope = .all
     ) {
         self.webhookURL = webhookURL
         self.authorizationHeader = authorizationHeader
         self.pollSeconds = pollSeconds
         self.skipOneTimeCodes = skipOneTimeCodes
         self.detailLevel = detailLevel
+        self.includeOutgoing = includeOutgoing
+        self.outgoingTapbacks = outgoingTapbacks
+        self.outgoingChats = outgoingChats
     }
 }
 
@@ -51,6 +69,9 @@ private struct FileConfig: Decodable {
     var poll_seconds: Double?
     var skip_one_time_codes: Bool?
     var detail_level: String?
+    var include_outgoing: Bool?
+    var outgoing_tapbacks: Bool?
+    var outgoing_chats: String?
 }
 
 public func normalizeAuthorizationHeader(_ raw: String?) -> String? {
@@ -88,7 +109,7 @@ public func loadConfig(from path: String) throws -> RelayConfig {
         decoded = try JSONDecoder().decode(FileConfig.self, from: data)
     } catch {
         throw ConfigError.invalid(
-            "config.json must be JSON with webhook_url and optional auth_header, poll_seconds, skip_one_time_codes, and detail_level"
+            "config.json must be JSON with webhook_url and optional auth_header, poll_seconds, skip_one_time_codes, detail_level, include_outgoing, outgoing_tapbacks, and outgoing_chats"
         )
     }
     return try makeConfig(decoded)
@@ -117,11 +138,24 @@ private func makeConfig(_ file: FileConfig) throws -> RelayConfig {
     } else {
         level = .ping
     }
+    let scope: OutgoingChatScope
+    if let raw = file.outgoing_chats {
+        let trimmedScope = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = OutgoingChatScope(rawValue: trimmedScope.lowercased()) else {
+            throw ConfigError.invalid("invalid outgoing_chats (expected all or direct)")
+        }
+        scope = parsed
+    } else {
+        scope = .all
+    }
     return RelayConfig(
         webhookURL: url,
         authorizationHeader: normalizeAuthorizationHeader(file.auth_header),
         pollSeconds: poll,
         skipOneTimeCodes: file.skip_one_time_codes ?? true,
-        detailLevel: level
+        detailLevel: level,
+        includeOutgoing: file.include_outgoing ?? false,
+        outgoingTapbacks: file.outgoing_tapbacks ?? true,
+        outgoingChats: scope
     )
 }

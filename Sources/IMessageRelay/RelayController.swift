@@ -42,6 +42,9 @@ final class RelayController: ObservableObject {
     @Published var showInDock: Bool
     @Published var launchAtLogin: Bool
     @Published var reenableBehavior: ReenableBehavior
+    @Published var includeOutgoing: Bool
+    @Published var outgoingTapbacks: Bool
+    @Published var outgoingChats: OutgoingChatScope
     @Published var loginItemNote: String = ""
 
     private let defaults: UserDefaults
@@ -66,6 +69,9 @@ final class RelayController: ObservableObject {
         showInDock = prefs.showInDock
         launchAtLogin = prefs.launchAtLogin
         reenableBehavior = prefs.reenableBehavior
+        includeOutgoing = prefs.includeOutgoing
+        outgoingTapbacks = prefs.outgoingTapbacks
+        outgoingChats = prefs.outgoingChats
         if let stamp = defaults.object(forKey: RelayPreferences.Key.lastForwardedAt) as? Double, stamp > 0 {
             lastForwarded = Date(timeIntervalSince1970: stamp)
         }
@@ -95,7 +101,7 @@ final class RelayController: ObservableObject {
         if enabled {
             workQueue.async { self.loop() }
         }
-        appendRelayLog("starting detail_level=\(detailLevel.rawValue) skip_one_time_codes=\(skipOneTimeCodes) poll_seconds=\(pollSeconds)")
+        appendRelayLog("starting detail_level=\(detailLevel.rawValue) skip_one_time_codes=\(skipOneTimeCodes) poll_seconds=\(pollSeconds) include_outgoing=\(includeOutgoing)")
     }
 
     func stop() {
@@ -154,6 +160,24 @@ final class RelayController: ObservableObject {
 
     func setReenableBehavior(_ behavior: ReenableBehavior) {
         reenableBehavior = behavior
+        persist()
+    }
+
+    func setIncludeOutgoing(_ on: Bool) {
+        guard on != includeOutgoing else { return }
+        includeOutgoing = on
+        persist()
+        appendRelayLog("include_outgoing=\(on)")
+        wake.signal()
+    }
+
+    func setOutgoingTapbacks(_ on: Bool) {
+        outgoingTapbacks = on
+        persist()
+    }
+
+    func setOutgoingChats(_ scope: OutgoingChatScope) {
+        outgoingChats = scope
         persist()
     }
 
@@ -281,7 +305,10 @@ final class RelayController: ObservableObject {
             authorizationHeader: auth,
             pollSeconds: prefs.pollSeconds,
             skipOneTimeCodes: prefs.skipOneTimeCodes,
-            detailLevel: prefs.detailLevel
+            detailLevel: prefs.detailLevel,
+            includeOutgoing: prefs.includeOutgoing,
+            outgoingTapbacks: prefs.outgoingTapbacks,
+            outgoingChats: prefs.outgoingChats
         )
     }
 
@@ -339,7 +366,10 @@ final class RelayController: ObservableObject {
             pollSeconds: pollSeconds,
             showInDock: showInDock,
             launchAtLogin: launchAtLogin,
-            reenableBehavior: reenableBehavior
+            reenableBehavior: reenableBehavior,
+            includeOutgoing: includeOutgoing,
+            outgoingTapbacks: outgoingTapbacks,
+            outgoingChats: outgoingChats
         ).write(to: defaults)
     }
 

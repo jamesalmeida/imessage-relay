@@ -80,6 +80,80 @@ final class PayloadTests: XCTestCase {
         XCTAssertEqual(otpSkipLog(rowID: 9), "skipped otp rowid=9")
     }
 
+    func testSentPingCarriesIdentifiersAndNothingElse() throws {
+        let data = try makePayload(draft: sentSample(), detail: .ping, timeZone: TimeZone(secondsFromGMT: 0)!)
+        XCTAssertEqual(
+            String(data: data, encoding: .utf8),
+            #"{"associated_message_guid":"target-guid","associated_message_type":2000,"chat":{"guid":"chat-guid"},"date":"2001-01-01T00:00:00+00:00","detail_level":"ping","direction":"outgoing","event":"message.sent","guid":"guid-1","reply_to_guid":"origin-guid"}"#
+        )
+    }
+
+    func testSentPingOmitsWhatTheRowDoesNotHave() throws {
+        let draft = OutboundDraft(rowID: 7, guid: "guid-7", text: "secret-text", isFromMe: true)
+        let data = try makePayload(draft: draft, detail: .ping, timeZone: TimeZone(secondsFromGMT: 0)!)
+        XCTAssertEqual(
+            Set(try jsonObject(data).keys),
+            ["associated_message_type", "date", "detail_level", "direction", "event", "guid"]
+        )
+    }
+
+    func testSentAtSenderAddsChatAndServiceButNoText() throws {
+        let data = try makePayload(draft: sentSample(), detail: .sender, timeZone: TimeZone(secondsFromGMT: 0)!)
+        let object = try jsonObject(data)
+        XCTAssertEqual(
+            Set(object.keys),
+            [
+                "associated_message_guid", "associated_message_type", "attachment_count", "chat", "date",
+                "detail_level", "direction", "event", "guid", "reply_to_guid", "service",
+            ]
+        )
+        XCTAssertEqual(object["event"] as? String, "message.sent")
+        XCTAssertEqual(object["service"] as? String, "iMessage")
+        XCTAssertEqual((object["attachment_count"] as? NSNumber)?.intValue, 1)
+        let chat = object["chat"] as? [String: Any] ?? [:]
+        XCTAssertEqual(Set(chat.keys), ["guid", "is_group", "name"])
+        let rendered = String(data: data, encoding: .utf8)!
+        XCTAssertFalse(rendered.contains("secret-text"))
+        XCTAssertFalse(rendered.contains("photo.jpg"))
+        XCTAssertFalse(rendered.contains("other-handle"))
+        XCTAssertFalse(rendered.contains("sender-handle"))
+    }
+
+    func testSentAtFullAddsTextAndParticipants() throws {
+        let data = try makePayload(draft: sentSample(), detail: .full, timeZone: TimeZone(secondsFromGMT: 0)!)
+        let object = try jsonObject(data)
+        XCTAssertEqual(
+            Set(object.keys),
+            [
+                "associated_message_guid", "associated_message_type", "attachments", "chat", "date",
+                "detail_level", "direction", "event", "guid", "reply_to_guid", "rowid", "service", "text",
+            ]
+        )
+        XCTAssertEqual(object["text"] as? String, "secret-text")
+        XCTAssertEqual(object["attachments"] as? [String], ["photo.jpg"])
+        XCTAssertEqual((object["rowid"] as? NSNumber)?.int64Value, 42)
+        let chat = object["chat"] as? [String: Any] ?? [:]
+        XCTAssertEqual(Set(chat.keys), ["guid", "identifier", "is_group", "name", "participants"])
+        let hidden = redactPayloadForDisplay(data, showText: false)
+        XCTAssertFalse(String(data: hidden, encoding: .utf8)!.contains("secret-text"))
+    }
+
+    func testSentDeliveryLogHasNoHandle() {
+        let line = outgoingDeliveryLog(rowID: 8, service: "iMessage", isGroup: true, status: 200)
+        XCTAssertEqual(line, "rowid=8 service=iMessage is_group=true direction=outgoing status=200")
+        XCTAssertEqual(outgoingSkipLog(rowID: 9, reason: "group"), "skipped outgoing rowid=9 reason=group")
+    }
+
+    private func sentSample() -> OutboundDraft {
+        var draft = sample()
+        draft.isFromMe = true
+        draft.senderHandle = nil
+        draft.senderName = nil
+        draft.replyToGUID = "origin-guid"
+        draft.associatedMessageGUID = "target-guid"
+        return draft
+    }
+
     private func sample() -> OutboundDraft {
         OutboundDraft(
             rowID: 42,

@@ -13,6 +13,7 @@ public struct RunOptions: Equatable {
 public struct BatchOutcome: Equatable {
     public var postedRowIDs: [Int64]
     public var skippedOTPRowIDs: [Int64]
+    public var skippedOutgoingRowIDs: [Int64]
     public var failedRowID: Int64?
     public var failureSummary: String?
     public var highWater: Int64?
@@ -22,6 +23,7 @@ public struct BatchOutcome: Equatable {
     public init() {
         postedRowIDs = []
         skippedOTPRowIDs = []
+        skippedOutgoingRowIDs = []
         failedRowID = nil
         failureSummary = nil
         highWater = nil
@@ -122,17 +124,22 @@ public final class RelayEngine {
             contacts.refreshIfNeeded(now: Date())
         }
 
+        var drained = false
         processing: while true {
             if !shouldContinue() { break }
-            let batch = try source.incomingMessages(after: cursor, limit: 50)
+            let batch = try source.messages(after: cursor, limit: 50, includeOutgoing: config.includeOutgoing)
                 .sorted { $0.rowID < $1.rowID }
-            if batch.isEmpty { break }
+            if batch.isEmpty {
+                drained = true
+                break
+            }
             for message in batch where message.rowID > cursor {
                 if !shouldContinue() { break processing }
-                if message.isFromMe {
+                if message.isFromMe, let reason = outgoingSkipReason(message) {
                     cursor = message.rowID
                     if commit(cursor, outcome: &outcome) == false { return outcome }
-                    logger("skipped outgoing rowid=\(message.rowID)")
+                    outcome.skippedOutgoingRowIDs.append(message.rowID)
+                    logger(outgoingSkipLog(rowID: message.rowID, reason: reason))
                     continue
                 }
                 let text = resolvedText(message)
@@ -160,13 +167,21 @@ public final class RelayEngine {
                         url: config.webhookURL,
                         authorization: config.authorizationHeader
                     )
-                    logger(deliveryLog(
-                        rowID: message.rowID,
-                        service: message.service,
-                        isGroup: message.chat?.isGroup ?? false,
-                        sender: message.senderHandle,
-                        status: status
-                    ))
+                    let isGroup = message.chat?.isGroup ?? false
+                    logger(message.isFromMe
+                        ? outgoingDeliveryLog(
+                            rowID: message.rowID,
+                            service: message.service,
+                            isGroup: isGroup,
+                            status: status
+                        )
+                        : deliveryLog(
+                            rowID: message.rowID,
+                            service: message.service,
+                            isGroup: isGroup,
+                            sender: message.senderHandle,
+                            status: status
+                        ))
                 } catch let error as WebhookError {
                     outcome.failedRowID = message.rowID
                     outcome.failureSummary = error.description
@@ -184,6 +199,15 @@ public final class RelayEngine {
                     return outcome
                 }
                 outcome.postedRowIDs.append(message.rowID)
+            }
+        }
+        if drained, !config.includeOutgoing, !options.dryRun {
+            // Sent rows are not read while the option is off. Move the mark over them by row id
+            // alone, so turning the option on later starts from now and not from the last incoming row.
+            let ahead = try source.rowIDBeforeNextIncoming(after: cursor)
+            if ahead > cursor {
+                cursor = ahead
+                if commit(cursor, outcome: &outcome) == false { return outcome }
             }
         }
         if !options.dryRun, try state.load() == nil {
@@ -211,6 +235,14 @@ public final class RelayEngine {
         }
     }
 
+    /// Why a sent row is passed over, or nil when it should be forwarded.
+    private func outgoingSkipReason(_ message: StoredMessage) -> String? {
+        guard config.includeOutgoing else { return "disabled" }
+        if !config.outgoingTapbacks, message.associatedMessageType != 0 { return "tapback" }
+        if config.outgoingChats == .direct, message.chat?.isGroup == true { return "group" }
+        return nil
+    }
+
     private func backfillCursor(_ count: Int) throws -> Int64 {
         if let row = try source.incomingRowID(fromEnd: count - 1) {
             return row - 1
@@ -233,10 +265,12 @@ public final class RelayEngine {
     }
 
     private func makeDraft(_ message: StoredMessage, text: String?) -> OutboundDraft {
+        // On a sent row the handle is the other person, not the sender.
+        let senderHandle = message.isFromMe ? nil : message.senderHandle
         let senderName: String?
         if config.detailLevel == .ping {
             senderName = nil
-        } else if let handle = message.senderHandle {
+        } else if let handle = senderHandle {
             senderName = contacts.name(for: handle)
         } else {
             senderName = nil
@@ -253,7 +287,7 @@ public final class RelayEngine {
             rowID: message.rowID,
             guid: message.guid,
             service: message.service,
-            senderHandle: message.senderHandle,
+            senderHandle: senderHandle,
             senderName: senderName,
             text: text,
             dateRaw: message.dateRaw,
@@ -263,7 +297,10 @@ public final class RelayEngine {
             isGroup: message.chat?.isGroup ?? false,
             participants: participants,
             attachmentNames: message.attachmentNames,
-            associatedMessageType: message.associatedMessageType
+            associatedMessageType: message.associatedMessageType,
+            isFromMe: message.isFromMe,
+            replyToGUID: message.replyToGUID,
+            associatedMessageGUID: associatedTargetGUID(message.associatedMessageGUID)
         )
     }
 }

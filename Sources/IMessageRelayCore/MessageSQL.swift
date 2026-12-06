@@ -5,12 +5,28 @@ public enum MessageSQL {
     public static let incomingFromEnd =
         "SELECT ROWID FROM message WHERE is_from_me = 0 ORDER BY ROWID DESC LIMIT 1 OFFSET ?"
     public static let oldestIncoming = "SELECT MIN(ROWID) FROM message WHERE is_from_me = 0"
+    /// One statement, so the answer comes from a single snapshot: an incoming row that
+    /// lands while this runs is either seen here or still ahead of the returned id.
+    public static let rowIDBeforeNextIncoming = """
+    SELECT COALESCE(
+      (SELECT MIN(ROWID) - 1 FROM message WHERE is_from_me = 0 AND ROWID > ?),
+      (SELECT MAX(ROWID) FROM message),
+      0
+    )
+    """
 
     public static func fetchIncoming(columns: Set<String>) -> String {
+        fetchMessages(columns: columns, includeOutgoing: false)
+    }
+
+    public static func fetchMessages(columns: Set<String>, includeOutgoing: Bool) -> String {
         let body = columnExpression(columns, "attributedBody", qualifier: "m")
         let service = columnExpression(columns, "service", qualifier: "m")
         let text = columnExpression(columns, "text", qualifier: "m")
         let associated = columns.actualName("associated_message_type").map { "COALESCE(m.\($0), 0)" } ?? "0"
+        let replyTo = columnExpression(columns, "thread_originator_guid", qualifier: "m")
+        let associatedGUID = columnExpression(columns, "associated_message_guid", qualifier: "m")
+        let direction = includeOutgoing ? "" : "m.is_from_me = 0 AND "
         let otpColumns = columns.compactMap { name -> String? in
             guard OTPDetector.isIndicatorColumn(name), let safe = validatedSQLIdentifier(name) else { return nil }
             return safe
@@ -34,10 +50,12 @@ public enum MessageSQL {
           h.service AS handle_service,
           h.id AS sender_handle,
           \(associated) AS associated_message_type,
-          \(otpExpression) AS otp_flagged
+          \(otpExpression) AS otp_flagged,
+          \(replyTo) AS reply_to_guid,
+          \(associatedGUID) AS associated_message_guid
         FROM message AS m
         LEFT JOIN handle AS h ON h.ROWID = m.handle_id
-        WHERE m.is_from_me = 0 AND m.ROWID > ?
+        WHERE \(direction)m.ROWID > ?
         ORDER BY m.ROWID ASC
         LIMIT ?
         """

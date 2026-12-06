@@ -180,8 +180,14 @@ public final class SQLiteMessageStore: MessageSource {
         try db.queryInt64(MessageSQL.oldestIncoming)
     }
 
-    public func incomingMessages(after rowID: Int64, limit: Int) throws -> [StoredMessage] {
-        let sql = MessageSQL.fetchIncoming(columns: messageColumns)
+    public func rowIDBeforeNextIncoming(after rowID: Int64) throws -> Int64 {
+        try db.queryInt64(MessageSQL.rowIDBeforeNextIncoming) { statement in
+            sqlite3_bind_int64(statement, 1, rowID)
+        } ?? 0
+    }
+
+    public func messages(after rowID: Int64, limit: Int, includeOutgoing: Bool) throws -> [StoredMessage] {
+        let sql = MessageSQL.fetchMessages(columns: messageColumns, includeOutgoing: includeOutgoing)
         var messages: [StoredMessage] = []
         try db.forEachRow(sql, bind: { statement in
             sqlite3_bind_int64(statement, 1, rowID)
@@ -214,7 +220,9 @@ public final class SQLiteMessageStore: MessageSource {
             dateRaw: sqlite3_column_int64(statement, 4),
             isFromMe: sqlite3_column_int64(statement, 5) != 0,
             associatedMessageType: Int(truncatingIfNeeded: sqlite3_column_int64(statement, 9)),
-            otpFlagged: sqlite3_column_int64(statement, 10) != 0
+            otpFlagged: sqlite3_column_int64(statement, 10) != 0,
+            replyToGUID: nilIfBlank(columnText(statement, 11)),
+            associatedMessageGUID: nilIfBlank(columnText(statement, 12))
         )
     }
 

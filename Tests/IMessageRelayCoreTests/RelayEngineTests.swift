@@ -257,6 +257,229 @@ final class RelayEngineTests: XCTestCase {
         XCTAssertGreaterThan(names.refreshes, 0)
     }
 
+    // MARK: Sent messages
+
+    func testSentRowsAreNotReadWhileTheOptionIsOff() throws {
+        let source = FakeSource(
+            maxID: 3,
+            messages: [message(1, text: "in"), sent(2, text: "SENT_TOKEN"), sent(3, text: "SENT_TOKEN")]
+        )
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let logs = LogBox()
+        let engine = makeEngine(source: source, state: state, poster: poster, logs: logs, detail: .full)
+        let outcome = try engine.runBatch()
+        XCTAssertEqual(outcome.postedRowIDs, [1])
+        XCTAssertTrue(outcome.skippedOutgoingRowIDs.isEmpty)
+        XCTAssertEqual(source.outgoingRequests, [false, false])
+        XCTAssertEqual(poster.bodies.count, 1)
+        XCTAssertFalse(String(data: poster.bodies[0], encoding: .utf8)?.contains("SENT_TOKEN") == true)
+        XCTAssertFalse(logs.lines.contains { $0.contains("outgoing") })
+        // The mark still passes the sent rows, by row id alone.
+        XCTAssertEqual(state.value, 3)
+        XCTAssertEqual(outcome.highWater, 3)
+    }
+
+    func testTurningTheOptionOnDoesNotForwardEarlierSentRows() throws {
+        let source = FakeSource(maxID: 3, messages: [message(1, text: "in"), sent(2), sent(3)])
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let off = makeEngine(source: source, state: state, poster: poster)
+        XCTAssertEqual(try off.runBatch().postedRowIDs, [1])
+        XCTAssertEqual(state.value, 3)
+
+        // The app builds a new engine for each poll, so the mark in the state file is all that carries over.
+        let on = makeEngine(source: source, state: state, poster: poster, outgoing: true)
+        XCTAssertTrue(try on.runBatch().postedRowIDs.isEmpty)
+        XCTAssertEqual(poster.bodies.count, 1)
+
+        source.messages.append(sent(4))
+        source.maxID = 4
+        XCTAssertEqual(try on.runBatch().postedRowIDs, [4])
+        XCTAssertEqual(state.value, 4)
+        XCTAssertEqual(try object(poster.bodies[1])["event"] as? String, "message.sent")
+    }
+
+    func testTheMarkStopsBeforeAnIncomingRowThatArrivedAfterTheFetch() throws {
+        let source = FakeSource(maxID: 2, messages: [sent(1), sent(2)])
+        // An incoming row lands between the incoming fetch and the row-id skip.
+        source.onFetch = { source in
+            source.messages.append(self.message(3, text: "late"))
+            source.messages.append(self.sent(4))
+            source.maxID = 4
+            source.onFetch = nil
+        }
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let engine = makeEngine(source: source, state: state, poster: poster)
+        XCTAssertTrue(try engine.runBatch().postedRowIDs.isEmpty)
+        XCTAssertEqual(state.value, 2)
+        XCTAssertEqual(try engine.runBatch().postedRowIDs, [3])
+        XCTAssertEqual(state.value, 4)
+    }
+
+    func testSentRowsAreForwardedInRowOrderAsMessageSent() throws {
+        let chat = ChatSnapshot(guid: "iMessage;-;+14155550100", identifier: "+14155550100")
+        var reply = sent(2, text: "SENT_TOKEN", chat: chat)
+        reply.replyToGUID = "g1"
+        let source = FakeSource(
+            maxID: 3,
+            messages: [message(1, text: "in", chat: chat), reply, message(3, text: "again", chat: chat)]
+        )
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let logs = LogBox()
+        let engine = makeEngine(source: source, state: state, poster: poster, logs: logs, outgoing: true)
+        let outcome = try engine.runBatch()
+        XCTAssertEqual(outcome.postedRowIDs, [1, 2, 3])
+        XCTAssertEqual(source.outgoingRequests.first, true)
+        XCTAssertEqual(state.value, 3)
+
+        let incoming = try object(poster.bodies[0])
+        XCTAssertEqual(Set(incoming.keys), ["date", "detail_level", "event"])
+        XCTAssertEqual(incoming["event"] as? String, "message.received")
+
+        let outgoing = try object(poster.bodies[1])
+        XCTAssertEqual(
+            Set(outgoing.keys),
+            ["associated_message_type", "chat", "date", "detail_level", "direction", "event", "guid", "reply_to_guid"]
+        )
+        XCTAssertEqual(outgoing["event"] as? String, "message.sent")
+        XCTAssertEqual(outgoing["direction"] as? String, "outgoing")
+        XCTAssertEqual(outgoing["guid"] as? String, "g2")
+        XCTAssertEqual(outgoing["reply_to_guid"] as? String, "g1")
+        XCTAssertEqual(outgoing["chat"] as? [String: String], ["guid": "iMessage;-;+14155550100"])
+        XCTAssertFalse(String(data: poster.bodies[1], encoding: .utf8)?.contains("SENT_TOKEN") == true)
+
+        XCTAssertTrue(logs.lines.contains("rowid=2 service=iMessage is_group=false direction=outgoing status=204"))
+        let blob = logs.lines.joined(separator: "\n")
+        XCTAssertFalse(blob.contains("SENT_TOKEN"))
+        XCTAssertEqual(logs.lines.filter { $0.contains("sender=") }.count, 2)
+    }
+
+    func testSentRowAtFullCarriesTextButNoSender() throws {
+        let chat = ChatSnapshot(
+            guid: "chat-guid",
+            name: "Family",
+            identifier: "chat-id",
+            isGroup: true,
+            participantHandles: ["+14155550100"]
+        )
+        let source = FakeSource(maxID: 1, messages: [sent(1, text: "SENT_TOKEN", chat: chat)])
+        let names = FakeNames(map: ["+14155550100": "Test Person"])
+        let poster = FakePoster()
+        let engine = RelayEngine(
+            source: source,
+            contacts: names,
+            state: FakeState(value: 0),
+            poster: poster,
+            config: baseConfig(detail: .full, skip: true, outgoing: true),
+            timeZone: TimeZone(secondsFromGMT: 0)!,
+            logger: { _ in }
+        )
+        _ = try engine.runBatch()
+        let body = try object(poster.bodies[0])
+        XCTAssertEqual(body["text"] as? String, "SENT_TOKEN")
+        XCTAssertNil(body["sender"])
+        let participants = (body["chat"] as? [String: Any])?["participants"] as? [[String: String]]
+        XCTAssertEqual(participants, [["handle": "+14155550100", "name": "Test Person"]])
+    }
+
+    func testEachSentRowIsPostedOnceEvenWhenTheRowChangesLater() throws {
+        let source = FakeSource(maxID: 1, messages: [sent(1, text: "first draft")])
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let engine = makeEngine(source: source, state: state, poster: poster, detail: .full, outgoing: true)
+        XCTAssertEqual(try engine.runBatch().postedRowIDs, [1])
+        // An edit, a delivery receipt, and a read receipt all rewrite the same row.
+        source.messages[0].plainText = "edited"
+        source.messages[0].dateRaw = 99
+        XCTAssertTrue(try engine.runBatch().postedRowIDs.isEmpty)
+        XCTAssertTrue(try engine.runBatch().postedRowIDs.isEmpty)
+        XCTAssertEqual(poster.bodies.count, 1)
+    }
+
+    func testFailedPostOfASentRowIsRetriedAndNotSkipped() throws {
+        let source = FakeSource(maxID: 2, messages: [sent(1), message(2, text: "in")])
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        poster.failOnCall = 1
+        let engine = makeEngine(source: source, state: state, poster: poster, outgoing: true)
+        let failed = try engine.runBatch()
+        XCTAssertEqual(failed.failedRowID, 1)
+        XCTAssertEqual(state.value, 0)
+        poster.failOnCall = nil
+        XCTAssertEqual(try engine.runBatch().postedRowIDs, [1, 2])
+    }
+
+    func testSentTapbackCarriesItsTargetAndCanBeTurnedOff() throws {
+        var tapback = sent(1, text: "Loved “hi”")
+        tapback.associatedMessageType = 2000
+        tapback.associatedMessageGUID = "p:0/TARGET-GUID"
+        let source = FakeSource(maxID: 2, messages: [tapback, sent(2)])
+
+        let included = FakePoster()
+        let on = makeEngine(source: source, state: FakeState(value: 0), poster: included, outgoing: true)
+        XCTAssertEqual(try on.runBatch().postedRowIDs, [1, 2])
+        let body = try object(included.bodies[0])
+        XCTAssertEqual((body["associated_message_type"] as? NSNumber)?.intValue, 2000)
+        XCTAssertEqual(body["associated_message_guid"] as? String, "TARGET-GUID")
+        XCTAssertNil(try object(included.bodies[1])["associated_message_guid"])
+
+        let excluded = FakePoster()
+        let state = FakeState(value: 0)
+        let logs = LogBox()
+        let off = makeEngine(
+            source: source, state: state, poster: excluded, logs: logs, outgoing: true, tapbacks: false
+        )
+        let outcome = try off.runBatch()
+        XCTAssertEqual(outcome.skippedOutgoingRowIDs, [1])
+        XCTAssertEqual(outcome.postedRowIDs, [2])
+        XCTAssertEqual(state.value, 2)
+        XCTAssertTrue(logs.lines.contains("skipped outgoing rowid=1 reason=tapback"))
+    }
+
+    func testDirectScopeSkipsSentRowsInGroupChats() throws {
+        let group = ChatSnapshot(guid: "group", isGroup: true, participantHandles: ["a", "b"])
+        let direct = ChatSnapshot(guid: "dm", isGroup: false)
+        let source = FakeSource(
+            maxID: 4,
+            messages: [
+                sent(1, chat: group),
+                sent(2, chat: direct),
+                message(3, text: "group incoming", chat: group),
+                sent(4),
+            ]
+        )
+        let state = FakeState(value: 0)
+        let poster = FakePoster()
+        let logs = LogBox()
+        let engine = makeEngine(
+            source: source, state: state, poster: poster, logs: logs, outgoing: true, chats: .direct
+        )
+        let outcome = try engine.runBatch()
+        XCTAssertEqual(outcome.skippedOutgoingRowIDs, [1])
+        // Incoming group messages are untouched by the scope, and a row with no chat is not treated as a group.
+        XCTAssertEqual(outcome.postedRowIDs, [2, 3, 4])
+        XCTAssertTrue(logs.lines.contains("skipped outgoing rowid=1 reason=group"))
+        XCTAssertEqual(state.value, 4)
+    }
+
+    func testOneTimeCodeFilterAlsoCoversSentRows() throws {
+        let source = FakeSource(maxID: 1, messages: [sent(1, text: "Your verification code is 847291")])
+        let poster = FakePoster()
+        let engine = makeEngine(
+            source: source, state: FakeState(value: 0), poster: poster, detail: .full, outgoing: true
+        )
+        let outcome = try engine.runBatch()
+        XCTAssertEqual(outcome.skippedOTPRowIDs, [1])
+        XCTAssertTrue(poster.bodies.isEmpty)
+    }
+
+    private func object(_ data: Data) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+    }
+
     private func makeEngine(
         source: FakeSource,
         state: FakeState,
@@ -265,27 +488,39 @@ final class RelayEngineTests: XCTestCase {
         detail: DetailLevel = .ping,
         skip: Bool = true,
         dryRun: Bool = false,
-        backfill: Int? = nil
+        backfill: Int? = nil,
+        outgoing: Bool = false,
+        tapbacks: Bool = true,
+        chats: OutgoingChatScope = .all
     ) -> RelayEngine {
         RelayEngine(
             source: source,
             contacts: FakeNames(),
             state: state,
             poster: poster,
-            config: baseConfig(detail: detail, skip: skip),
+            config: baseConfig(detail: detail, skip: skip, outgoing: outgoing, tapbacks: tapbacks, chats: chats),
             options: RunOptions(backfill: backfill, dryRun: dryRun),
             timeZone: TimeZone(secondsFromGMT: 0)!,
             logger: { logs.lines.append($0) }
         )
     }
 
-    private func baseConfig(detail: DetailLevel, skip: Bool) -> RelayConfig {
+    private func baseConfig(
+        detail: DetailLevel,
+        skip: Bool,
+        outgoing: Bool = false,
+        tapbacks: Bool = true,
+        chats: OutgoingChatScope = .all
+    ) -> RelayConfig {
         RelayConfig(
             webhookURL: URL(string: "https://example.com/hook")!,
             authorizationHeader: "Bearer unit-test-header",
             pollSeconds: 3,
             skipOneTimeCodes: skip,
-            detailLevel: detail
+            detailLevel: detail,
+            includeOutgoing: outgoing,
+            outgoingTapbacks: tapbacks,
+            outgoingChats: chats
         )
     }
 
@@ -304,6 +539,12 @@ final class RelayEngineTests: XCTestCase {
             dateRaw: 0,
             chat: chat
         )
+    }
+
+    private func sent(_ rowID: Int64, text: String? = "sent", chat: ChatSnapshot? = nil) -> StoredMessage {
+        var stored = message(rowID, text: text, chat: chat)
+        stored.isFromMe = true
+        return stored
     }
 
     private func helloArchive() -> Data {
@@ -326,6 +567,8 @@ private final class FakeSource: MessageSource {
     var maxID: Int64
     var messages: [StoredMessage]
     var fetchedAfter: [Int64] = []
+    var outgoingRequests: [Bool] = []
+    var onFetch: ((FakeSource) -> Void)?
 
     init(maxID: Int64, messages: [StoredMessage]) {
         self.maxID = maxID
@@ -344,9 +587,22 @@ private final class FakeSource: MessageSource {
         messages.filter { !$0.isFromMe }.map(\.rowID).min()
     }
 
-    func incomingMessages(after rowID: Int64, limit: Int) throws -> [StoredMessage] {
+    func messages(after rowID: Int64, limit: Int, includeOutgoing: Bool) throws -> [StoredMessage] {
         fetchedAfter.append(rowID)
-        return Array(messages.filter { !$0.isFromMe && $0.rowID > rowID }.sorted { $0.rowID < $1.rowID }.prefix(limit))
+        outgoingRequests.append(includeOutgoing)
+        let rows = messages
+            .filter { (includeOutgoing || !$0.isFromMe) && $0.rowID > rowID }
+            .sorted { $0.rowID < $1.rowID }
+            .prefix(limit)
+        onFetch?(self)
+        return Array(rows)
+    }
+
+    func rowIDBeforeNextIncoming(after rowID: Int64) throws -> Int64 {
+        if let next = messages.filter({ !$0.isFromMe && $0.rowID > rowID }).map(\.rowID).min() {
+            return next - 1
+        }
+        return max(maxID, messages.map(\.rowID).max() ?? 0)
     }
 }
 
